@@ -20,10 +20,13 @@ func metadataWithChecksum(metadata map[string][]byte, data []byte) map[string][]
 	return result
 }
 
+// validateChecksum checks data against the checksum in metadata. Chunks without
+// checksum metadata, such as those uploaded with checksum verification disabled,
+// are accepted.
 func validateChecksum(data []byte, metadata map[string][]byte) error {
 	receivedValue, ok := metadata[checksumMetadataKey]
 	if !ok {
-		return fmt.Errorf("%w: missing checksum metadata", ErrChecksumMismatch)
+		return nil
 	}
 	received, err := strconv.ParseUint(string(receivedValue), 10, 32)
 	if err != nil {

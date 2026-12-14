@@ -342,6 +342,86 @@ func TestChecksumMismatchIsRecoverableInPartialDownload(t *testing.T) {
 	assert.ErrorIs(t, chunkErrs[0].Err, ErrChecksumMismatch)
 }
 
+func TestChecksumVerificationAcceptsChunksWithoutChecksum(t *testing.T) {
+	srv := newMockServer(t)
+	defer srv.close()
+
+	// A client without checksum verification uploads chunks without checksum metadata.
+	writer, err := New(
+		WithServerList([]string{srv.addr}),
+		WithCachePrefix("test/container"),
+		WithChunkSize(1024),
+	)
+	require.NoError(t, err)
+	defer writer.Close()
+
+	data := bytes.Repeat([]byte("no-checksum"), 300)
+	require.NoError(t, writer.Upload(context.Background(), "file.bin", "", bytes.NewReader(data), int64(len(data))))
+
+	srv.mu.Lock()
+	for key, metadata := range srv.metadata {
+		require.NotContains(t, metadata, checksumMetadataKey, key)
+	}
+	srv.mu.Unlock()
+
+	// A client with checksum verification can still read them.
+	reader, err := New(
+		WithServerList([]string{srv.addr}),
+		WithCachePrefix("test/container"),
+		WithChunkSize(1024),
+		WithChecksumVerification(true),
+	)
+	require.NoError(t, err)
+	defer reader.Close()
+
+	var downloaded bytes.Buffer
+	_, err = reader.DownloadWithSize(context.Background(), "file.bin", int64(len(data)), &downloaded)
+	require.NoError(t, err)
+	assert.Equal(t, data, downloaded.Bytes())
+
+	out := make([]byte, len(data))
+	errCh, wait, err := reader.DownloadWithSizePartial(context.Background(), "file.bin", "", int64(len(data)), sliceWriterAt(out))
+	require.NoError(t, err)
+
+	waitErr := make(chan error, 1)
+	go func() { waitErr <- wait() }()
+
+	var chunkErrs []ChunkError
+	for ce := range errCh {
+		chunkErrs = append(chunkErrs, ce)
+	}
+	require.NoError(t, <-waitErr)
+	assert.Empty(t, chunkErrs)
+	assert.Equal(t, data, out)
+}
+
+func TestValidateChecksum(t *testing.T) {
+	data := []byte("data")
+	valid := metadataWithChecksum(nil, data)
+
+	tests := []struct {
+		name     string
+		metadata map[string][]byte
+		wantErr  bool
+	}{
+		{name: "matching checksum", metadata: valid},
+		{name: "no metadata", metadata: nil},
+		{name: "no checksum metadata", metadata: map[string][]byte{"user-key": []byte("value")}},
+		{name: "different checksum", metadata: metadataWithChecksum(nil, []byte("other")), wantErr: true},
+		{name: "invalid checksum", metadata: map[string][]byte{checksumMetadataKey: []byte("not-a-number")}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateChecksum(data, tt.metadata)
+			if tt.wantErr {
+				assert.ErrorIs(t, err, ErrChecksumMismatch)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestUploadDownloadChunk(t *testing.T) {
 	srv := newMockServer(t)
 	defer srv.close()
